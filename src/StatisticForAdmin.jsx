@@ -1,7 +1,7 @@
-
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import API_URL from "./config.js";
 import "./StatisticForAdmin.css";
+import StockModal, { STOCK_BRANCHES, sumStock, useBranchStock } from "./StockModal.jsx";
 
 const BRANCHES = [
   { id: "all", name: "Все филиалы", color: "#64748b" },
@@ -115,6 +115,41 @@ function mergeTrend(reports) {
     .sort((a, b) => a.date.localeCompare(b.date));
 }
 
+/* ---------- Иконки (только оформление) ---------- */
+
+const ICON_PATHS = {
+  sales: "M3 17l5-5 4 4 8-9M15 7h5v5",
+  box: "M21 8l-9-5-9 5v8l9 5 9-5V8zM3 8l9 5 9-5M12 13v8",
+  expenses: "M12 3v18M17 7.5c0-1.7-2.2-3-5-3s-5 1.3-5 3 2.2 3 5 3 5 1.3 5 3-2.2 3-5 3-5-1.3-5-3",
+  profit: "M4 20V10M10 20V4M16 20v-7M22 20H2",
+  incoming: "M12 4v12m0 0l-5-5m5 5l5-5M4 20h16",
+  returns: "M9 14L4 9l5-5M4 9h10a6 6 0 010 12h-3",
+  stock: "M3 9l9-6 9 6v11a1 1 0 01-1 1H4a1 1 0 01-1-1V9zM9 21V12h6v9",
+  cash: "M3 7h18v10H3zM12 14a2 2 0 100-4 2 2 0 000 4zM6 10v.01M18 14v.01",
+  refresh: "M20 11a8 8 0 00-14.9-3M4 4v4h4M4 13a8 8 0 0014.9 3M20 20v-4h-4",
+  trophy: "M8 21h8M12 17v4M7 4h10v5a5 5 0 01-10 0V4zM7 6H4v1a3 3 0 003 3M17 6h3v1a3 3 0 01-3 3",
+  fire: "M12 3c1 4 5 5 5 10a5 5 0 01-10 0c0-2 1-3 2-4 0 2 1 3 2 3 0-3-1-5 1-9z",
+  chart: "M3 3v18h18M7 15l4-4 3 3 5-6",
+};
+
+function Icon({ name }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width="18"
+      height="18"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d={ICON_PATHS[name]} />
+    </svg>
+  );
+}
+
 function DonutChart({ items = [], total = 0, centerValue, centerLabel }) {
   const validItems = items.filter((item) => Number(item.value) > 0);
   const sum = validItems.reduce(
@@ -147,7 +182,7 @@ function DonutChart({ items = [], total = 0, centerValue, centerLabel }) {
             cy="60"
             r="43"
             fill="none"
-            stroke="#edf0f5"
+            stroke="#eef1f6"
             strokeWidth="14"
           />
 
@@ -184,8 +219,8 @@ function DonutChart({ items = [], total = 0, centerValue, centerLabel }) {
                 style={{ backgroundColor: item.color || COLORS[index % COLORS.length] }}
               />
               <span className="stat-legend-name">{item.label}</span>
-              <strong>{item.displayValue ?? number(item.value)}</strong>
               <small>{percent(Number(item.value), sum)}%</small>
+              <strong>{item.displayValue ?? number(item.value)}</strong>
             </div>
           ))
         ) : (
@@ -196,14 +231,28 @@ function DonutChart({ items = [], total = 0, centerValue, centerLabel }) {
   );
 }
 
-function MetricCard({ title, value, subtitle, children, className = "" }) {
+function MetricCard({ title, value, subtitle, icon, tone = "blue", children, className = "", onClick }) {
   return (
-    <section className={`stat-card ${className}`}>
+    <section
+      className={`stat-card stat-metric stat-tone-${tone} ${className}`}
+      onClick={onClick}
+      onKeyDown={onClick && ((event) => (event.key === "Enter" || event.key === " ") && (event.preventDefault(), onClick()))}
+      role={onClick ? "button" : undefined}
+      tabIndex={onClick ? 0 : undefined}
+      style={onClick ? { cursor: "pointer" } : undefined}
+    >
       <div className="stat-card-heading">
-        <h3>{title}</h3>
-        {subtitle && <span>{subtitle}</span>}
+        <div className="stat-card-title">
+          {icon && (
+            <span className="stat-icon">
+              <Icon name={icon} />
+            </span>
+          )}
+          <h3>{title}</h3>
+        </div>
       </div>
       <div className="stat-card-main-value">{value}</div>
+      {subtitle && <div className="stat-card-subtitle">{subtitle}</div>}
       {children}
     </section>
   );
@@ -216,8 +265,10 @@ function TrendChart({ items }) {
     return <div className="stat-empty">Нет продаж за выбранный период</div>;
   }
 
+  const dense = items.length > 14;
+
   return (
-    <div className="stat-trend">
+    <div className={`stat-trend ${dense ? "stat-trend-dense" : ""}`}>
       {items.map((item) => (
         <div className="stat-trend-column" key={item.date} title={`${item.date}: ${money(item.amount)}`}>
           <div className="stat-trend-value">{number(item.amount)}</div>
@@ -390,27 +441,41 @@ export default function StatisticForAdmin() {
     displayValue: money(branch.returns),
   }));
 
-  const hasStockSource = branches.some((branch) => branch.hasStockSource);
-  const stockValue = branches.reduce(
-    (sum, branch) => sum + (Number(branch.stockQuantity) || 0),
-    0
+  const stock = useBranchStock(apiBase, reloadKey);
+  const [isStockOpen, setIsStockOpen] = useState(false);
+  const shownStockBranches = STOCK_BRANCHES.filter(
+    (branch) => selectedBranch === "all" || branch.id === selectedBranch
   );
+  const stockTotal = sumStock(
+    stock.items.filter((item) => selectedBranch === "all" || item.branchId === selectedBranch)
+  );
+  const hasStock = !stock.loading && stock.errors.length === 0;
+
+  const maxSellerAmount = Math.max(1, ...sellers.map((s) => s.amount));
+  const visibleProducts = products;
+  const maxProductQty = Math.max(1, ...visibleProducts.map((p) => p.quantity));
 
   return (
     <main className="admin-statistics">
       <header className="stat-page-header">
-        <div>
-          <h1>Статистика</h1>
-          <p>Аналитика продаж и работы филиалов</p>
+        <div className="stat-page-title">
+          <span className="stat-page-title-icon">
+            <Icon name="chart" />
+          </span>
+          <div>
+            <h1>Статистика</h1>
+            <p>Аналитика продаж и работы филиалов</p>
+          </div>
         </div>
 
         <button
           type="button"
-          className="stat-refresh-button"
+          className={`stat-refresh-button ${loading ? "is-loading" : ""}`}
           onClick={() => setReloadKey((value) => value + 1)}
           disabled={loading}
         >
-          {loading ? "Загрузка..." : "Обновить"}
+          <Icon name="refresh" />
+          <span>{loading ? "Загрузка..." : "Обновить"}</span>
         </button>
       </header>
 
@@ -460,12 +525,17 @@ export default function StatisticForAdmin() {
       )}
 
       {loading && !report ? (
-        <div className="stat-loading">Загружаем реальные данные...</div>
+        <div className="stat-loading">
+          <span className="stat-spinner" />
+          Загружаем реальные данные...
+        </div>
       ) : (
-        <>
+        <div className={loading ? "stat-content is-refreshing" : "stat-content"}>
           <section className="stat-summary-grid">
             <MetricCard
               title="Продажи"
+              icon="sales"
+              tone="blue"
               value={money(summary.revenue)}
               subtitle={`${number(summary.salesCount)} продаж`}
             >
@@ -474,6 +544,8 @@ export default function StatisticForAdmin() {
 
             <MetricCard
               title="Проданные товары"
+              icon="box"
+              tone="purple"
               value={number(summary.soldQuantity)}
               subtitle={money(summary.soldProductsAmount)}
             >
@@ -487,6 +559,8 @@ export default function StatisticForAdmin() {
 
             <MetricCard
               title="Расходы"
+              icon="expenses"
+              tone="amber"
               value={money(summary.expenses)}
             >
               <DonutChart items={branchExpenses} total={summary.expenses} />
@@ -494,6 +568,8 @@ export default function StatisticForAdmin() {
 
             <MetricCard
               title="Прибыль"
+              icon="profit"
+              tone="green"
               value={money(summary.afterReturnsAndExpenses)}
               subtitle="Продажи − расходы"
               className="stat-profit-card"
@@ -505,6 +581,8 @@ export default function StatisticForAdmin() {
 
             <MetricCard
               title="Поступления"
+              icon="incoming"
+              tone="cyan"
               value={money(summary.incomingTotal)}
               subtitle={`${number(summary.incomingCount)} записей`}
             >
@@ -513,6 +591,8 @@ export default function StatisticForAdmin() {
 
             <MetricCard
               title="Возвраты"
+              icon="returns"
+              tone="rose"
               value={money(summary.returns)}
               subtitle={`${number(summary.returnsCount)} записей`}
             >
@@ -521,29 +601,69 @@ export default function StatisticForAdmin() {
 
             <MetricCard
               title="Остатки"
-              value={hasStockSource ? number(stockValue) : "—"}
-              subtitle={hasStockSource ? "Количество единиц" : "Источник не подключён"}
+              icon="stock"
+              tone="slate"
+              value={hasStock ? money(stockTotal.amount) : "—"}
+              subtitle={
+                stock.loading
+                  ? "Загрузка..."
+                  : hasStock
+                    ? `${number(stockTotal.quantity)} шт. · нажми, чтобы открыть`
+                    : "Ошибка загрузки · нажми, чтобы открыть"
+              }
+              onClick={() => setIsStockOpen(true)}
             >
-              {!hasStockSource && (
-                <div className="stat-source-note">
-                  Подключи источник складских остатков, чтобы показывать актуальные цифры.
+              {hasStock && (
+                <div className="stat-donut-legend">
+                  {shownStockBranches.map((branch) => {
+                    const total = sumStock(stock.items.filter((item) => item.branchId === branch.id));
+                    return (
+                      <div
+                        key={branch.id}
+                        style={{ display: "flex", flexWrap: "wrap", gap: 8, padding: "6px 0" }}
+                      >
+                        <span style={{ flex: 1 }}>{branch.name}</span>
+                        <small>{number(total.quantity)} шт.</small>
+                        <strong>{money(total.amount)}</strong>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </MetricCard>
 
             <MetricCard
               title="Касса"
+              icon="cash"
+              tone="teal"
               value={money(summary.currentCashBalance)}
               subtitle={`Движение за период: ${money(summary.cashFlow)}`}
             />
           </section>
 
           <section className="stat-details-grid">
+            <div className="stat-card stat-trend-card">
+              <div className="stat-card-heading">
+                <div className="stat-card-title">
+                  <span className="stat-icon stat-icon-blue">
+                    <Icon name="chart" />
+                  </span>
+                  <h3>Динамика продаж</h3>
+                </div>
+                <span className="stat-card-hint">По дням, сом</span>
+              </div>
+              <TrendChart items={trend} />
+            </div>
 
             <div className="stat-card">
               <div className="stat-card-heading">
-                <h3>Топ продавцов</h3>
-                <span>По сумме продаж</span>
+                <div className="stat-card-title">
+                  <span className="stat-icon stat-icon-amber">
+                    <Icon name="trophy" />
+                  </span>
+                  <h3>Топ продавцов</h3>
+                </div>
+                <span className="stat-card-hint">По сумме продаж</span>
               </div>
 
               {sellers.length ? (
@@ -558,16 +678,29 @@ export default function StatisticForAdmin() {
                       </tr>
                     </thead>
                     <tbody>
-
                       {sellers.map((seller, index) => (
                         <tr key={`${seller.name}-${seller.branchName}-${index}`}>
                           <td>
-                            <span className="stat-rank">{index + 1}</span>
-                            {seller.name}
+                            <div className="stat-name-cell">
+                              <span className={`stat-rank stat-rank-${index < 3 ? index + 1 : "n"}`}>
+                                {index + 1}
+                              </span>
+                              <div className="stat-name-block">
+                                <span className="stat-name-text">{seller.name}</span>
+                                <div className="stat-share">
+                                  <div
+                                    className="stat-share-bar"
+                                    style={{ width: `${Math.max(2, (seller.amount / maxSellerAmount) * 100)}%` }}
+                                  />
+                                </div>
+                              </div>
+                            </div>
                           </td>
-                          <td>{seller.branchName}</td>
+                          <td>
+                            <span className="stat-pill">{seller.branchName}</span>
+                          </td>
                           <td>{number(seller.salesCount)}</td>
-                          <td>{money(seller.amount)}</td>
+                          <td className="stat-amount">{money(seller.amount)}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -580,8 +713,13 @@ export default function StatisticForAdmin() {
 
             <div className="stat-card">
               <div className="stat-card-heading">
-                <h3>Популярные товары</h3>
-                <span>По количеству проданных единиц</span>
+                <div className="stat-card-title">
+                  <span className="stat-icon stat-icon-purple">
+                    <Icon name="fire" />
+                  </span>
+                  <h3>Популярные товары</h3>
+                </div>
+                <span className="stat-card-hint">По количеству проданных единиц</span>
               </div>
 
               {products.length ? (
@@ -596,12 +734,27 @@ export default function StatisticForAdmin() {
                       </tr>
                     </thead>
                     <tbody>
-                      {products.slice(0, 35).map((product) => (
+                      {visibleProducts.map((product, index) => (
                         <tr key={product.id}>
-                          <td>{product.name}</td>
-                          <td>{product.article || "—"}</td>
+                          <td>
+                            <div className="stat-name-cell">
+                              <span className={`stat-rank stat-rank-${index < 3 ? index + 1 : "n"}`}>
+                                {index + 1}
+                              </span>
+                              <div className="stat-name-block">
+                                <span className="stat-name-text">{product.name}</span>
+                                <div className="stat-share">
+                                  <div
+                                    className="stat-share-bar stat-share-bar-purple"
+                                    style={{ width: `${Math.max(2, (product.quantity / maxProductQty) * 100)}%` }}
+                                  />
+                                </div>
+                              </div>
+                            </div>
+                          </td>
+                          <td className="stat-muted-cell">{product.article || "—"}</td>
                           <td>{number(product.quantity)}</td>
-                          <td>{money(product.amount)}</td>
+                          <td className="stat-amount">{money(product.amount)}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -611,16 +764,19 @@ export default function StatisticForAdmin() {
                 <div className="stat-empty">Нет данных о проданных товарах</div>
               )}
             </div>
-
-            <div className="stat-card stat-trend-card">
-              <div className="stat-card-heading">
-                <h3>Динамика продаж</h3>
-                <span>По дням, сом</span>
-              </div>
-              <TrendChart items={trend} />
-            </div>
           </section>
-        </>
+        </div>
+      )}
+
+      {isStockOpen && (
+        <StockModal
+          items={stock.items}
+          bundles={stock.bundles}
+          errors={stock.errors}
+          loading={stock.loading}
+          initialBranch={selectedBranch}
+          onClose={() => setIsStockOpen(false)}
+        />
       )}
     </main>
   );

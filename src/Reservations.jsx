@@ -15,6 +15,7 @@ import {
   CheckCircle2,
   Ban,
   MoreHorizontal,
+  Printer 
 } from "lucide-react";
 
 import "./reservations.css";
@@ -1021,6 +1022,105 @@ function ReservationFormModal({
   );
 }
 
+function buildReservationReceipt(reservation) {
+  const clean = (s) => String(s ?? "").replace(/[\u00A0\u202F]/g, " ");
+  const money = (v) => clean(formatMoney(v));
+
+  const history = [...(reservation.paymentHistory || [])].sort(
+    (a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0),
+  );
+
+  const payments = [];
+  let number = 0;
+
+  history.forEach((payment) => {
+    const methods = PAYMENT_METHODS.filter(
+      (method) => Number(payment[method.key] || 0) > 0,
+    );
+    if (methods.length === 0) return;
+
+    const amount = methods.reduce(
+      (sum, method) => sum + Number(payment[method.key]),
+      0,
+    );
+
+    number += 1;
+    let title = `${number}-й платёж`;
+    if (number === 1) {
+      title =
+        amount >= Number(reservation.total || 0)
+          ? "Полная оплата"
+          : "1-й платёж (задаток)";
+    } else if (number === 2) {
+      title = "2-й платёж";
+    }
+
+    payments.push({ label: title, value: money(amount) });
+    payments.push({
+      label: clean(formatDateTime(payment.createdAt)),
+      value: "",
+    });
+    methods.forEach((method) => {
+      payments.push({
+        label: `  ${method.label}`,
+        value: money(payment[method.key]),
+      });
+    });
+  });
+
+  payments.push({ label: "Оплачено", value: money(reservation.paid) });
+  payments.push({ label: "Остаток", value: money(reservation.remaining) });
+
+  return {
+    header: [
+      { label: "Бронь:", value: String(reservation.id ?? "") },
+      { label: "Статус:", value: clean(getStatusLabel(reservation.status)) },
+      {
+        label: "Дата брони:",
+        value: clean(formatDate(reservation.reservationDate)),
+      },
+      {
+        label: "Создана:",
+        value: clean(formatDateTime(reservation.createdAt)),
+      },
+      ...(reservation.customerName
+        ? [{ label: "Клиент:", value: clean(reservation.customerName) }]
+        : []),
+      ...(reservation.customerPhone
+        ? [{ label: "Телефон:", value: clean(reservation.customerPhone) }]
+        : []),
+    ],
+    items: (reservation.items || []).map((item) => ({
+      name: clean(item.name),
+      left: `${item.quantity} × ${money(item.price)}`,
+      right: money(Number(item.price || 0) * Number(item.quantity || 0)),
+    })),
+    totalLabel: "Итого",
+    total: money(reservation.total),
+    paymentsTitle: "Оплата",
+    payments,
+    footer: "Спасибо за покупку!",
+  };
+}
+
+async function printReservationReceipt(reservation) {
+  try {
+    const response = await fetch("http://localhost:9101/print", {
+      method: "POST",
+      headers: { "Content-Type": "text/plain" },
+      body: JSON.stringify({
+        receipt: buildReservationReceipt(reservation),
+      }),
+    });
+    if (!response.ok) {
+      throw new Error(`Сервер печати ответил: ${response.status}`);
+    }
+  } catch (err) {
+    console.error("Не удалось напечатать чек брони:", err);
+    alert("Чек не напечатан. Проверьте принтер и сервер печати.");
+  }
+}
+
 function ReservationListModal({
   date,
   reservations,
@@ -1033,6 +1133,16 @@ function ReservationListModal({
 }) {
   const [selectedReservation, setSelectedReservation] =
     useState(null);
+  const [printingId, setPrintingId] = useState(null);
+
+  const handlePrint = async (reservation) => {
+    setPrintingId(reservation.id);
+    try {
+      await printReservationReceipt(reservation);
+    } finally {
+      setPrintingId(null);
+    }
+  };
 
   const dateReservations = reservations.filter(
     (reservation) =>
@@ -1237,6 +1347,20 @@ function ReservationListModal({
                     )}
 
                     <div className="reservation-actions">
+                      {reservation.status !== "cancelled" && (
+                        <button
+                          type="button"
+                          className="edit-action-button"
+                          disabled={printingId !== null}
+                          onClick={() => handlePrint(reservation)}
+                        >
+                          <Printer size={16} />
+                          {printingId === reservation.id
+                            ? "Печать..."
+                            : "Печать чека"}
+                        </button>
+                      )}
+
                       {reservation.status !== "issued" &&
                         reservation.status !==
                           "cancelled" && (

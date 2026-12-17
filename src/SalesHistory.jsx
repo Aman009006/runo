@@ -9,6 +9,7 @@ import {
   WalletCards,
   Clock,
   XCircle,
+  Printer,
 } from "lucide-react";
 
 import API_URL from "./config.js";
@@ -346,6 +347,97 @@ function getSaleItems(sale) {
   });
 }
 
+function buildReceipt(sale) {
+  const clean = (s) => String(s ?? "").replace(/[\u00A0\u202F]/g, " ");
+  // Тот же формат денег, что и в Cashier.jsx
+  const money = (v) =>
+    clean(
+      Number(v || 0).toLocaleString("ru-RU", {
+        style: "currency",
+        currency: "SOM",
+        maximumFractionDigits: 0,
+      }),
+    );
+
+  const items = Array.isArray(sale.items) ? sale.items : [];
+  const total = Number(sale.totalSom || 0);
+
+  // Цены могут храниться в сомах или в тыйынах: определяем по итогу продажи
+  const rawSum = items.reduce(
+    (sum, item) => sum + Number(item.price || 0) * Number(item.quantity || 0),
+    0,
+  );
+  const divisor =
+    total > 0 && Math.abs(rawSum / 100 - total) < Math.abs(rawSum - total)
+      ? 100
+      : 1;
+
+  const p = sale.payment || {};
+  const amount = (key) => Number(p[`${key}Som`] ?? Number(p[key] || 0) / 100);
+  const payments = [
+    ["cash", "Наличные"],
+    ["card", "Карта"],
+    ["mplus", "Кредит"],
+    ["amanat", "Аманат"],
+    ["online_qr", "Онлайн QR"],
+    ["cashbox", "Касса"],
+    ["obank_qr", "О! Банк QR"],
+  ]
+    .map(([key, label]) => ({ label, amount: amount(key) }))
+    .filter((x) => x.amount > 0)
+    .map((x) => ({ label: x.label, value: money(x.amount) }));
+
+  const created = new Date(sale.createdAt);
+  const date = Number.isNaN(created.getTime())
+    ? formatDate(sale.date)
+    : created.toLocaleString("ru-RU", { timeZone: "Asia/Bishkek" });
+
+  const seller =
+    typeof sale.salesperson === "string"
+      ? sale.salesperson
+      : sale.salesperson?.name;
+
+  return {
+    header: [
+      { label: "Номер:", value: sale.orderId || sale.id },
+      { label: "", value: clean(date) },
+      ...(seller ? [{ label: "Продавец:", value: clean(seller) }] : []),
+    ],
+    items: items.map((item) => {
+      const price = Number(item.price || 0) / divisor;
+      const quantity = Number(item.quantity || 0);
+      return {
+        name: clean(
+          item.name ||
+            item.title ||
+            item.productName ||
+            item.assortmentName ||
+            "Товар",
+        ),
+        left: `${quantity} × ${money(price)}`,
+        right: money(price * quantity),
+      };
+    }),
+    totalLabel: "Итого",
+    total: money(total),
+    paymentsTitle: "Оплата",
+    payments,
+    footer: "Спасибо за покупку!",
+  };
+}
+
+// Дополнительная колонка «Чек» на десктопе
+const receiptColumnStyles = `
+  @media (min-width: 769px) {
+    .sales-history-table-header,
+    .sales-history-row {
+      grid-template-columns:
+        minmax(200px, 2fr) minmax(160px, 1.4fr) minmax(140px, 1fr)
+        minmax(110px, .8fr) 120px 130px !important;
+    }
+  }
+`;
+
 export default function SalesHistory({ onBack }) {
   const today = getToday();
 
@@ -359,6 +451,8 @@ export default function SalesHistory({ onBack }) {
   const [updatingSalespersonId, setUpdatingSalespersonId] = useState(null);
 
   const [cancellingSaleId, setCancellingSaleId] = useState(null);
+
+  const [printingSaleId, setPrintingSaleId] = useState(null);
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
@@ -515,6 +609,25 @@ export default function SalesHistory({ onBack }) {
       setError(err.message || "Не удалось отменить продажу");
     } finally {
       setCancellingSaleId(null);
+    }
+  };
+
+  const printSale = async (sale) => {
+    setPrintingSaleId(sale.id);
+    try {
+      const response = await fetch("http://localhost:9101/print", {
+        method: "POST",
+        headers: { "Content-Type": "text/plain" },
+        body: JSON.stringify({ receipt: buildReceipt(sale) }),
+      });
+      if (!response.ok) {
+        throw new Error(`Сервер печати ответил: ${response.status}`);
+      }
+    } catch (err) {
+      console.error("Не удалось напечатать чек:", err);
+      alert("Чек не напечатан. Проверьте принтер и сервер печати.");
+    } finally {
+      setPrintingSaleId(null);
     }
   };
 
@@ -865,6 +978,8 @@ export default function SalesHistory({ onBack }) {
               Сумма
             </div>
 
+            <div style={styles.tableHeaderCell}>Чек</div>
+
             <div style={styles.tableHeaderCell}>Действие</div>
           </div>
 
@@ -1098,6 +1213,39 @@ export default function SalesHistory({ onBack }) {
                       )}
                     </div>
 
+                    {/* RECEIPT */}
+                    <div
+                      className="sales-history-receipt"
+                      style={styles.actionCell}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => printSale(sale)}
+                        disabled={isCancelled || printingSaleId !== null}
+                        title={
+                          isCancelled ? "Продажа отменена" : "Напечатать чек"
+                        }
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                          gap: 6,
+                          padding: "8px 12px",
+                          border: "1px solid #bfdbfe",
+                          borderRadius: 9,
+                          background: "#eff6ff",
+                          color: "#2563eb",
+                          fontSize: 12,
+                          fontWeight: 650,
+                          cursor: isCancelled ? "not-allowed" : "pointer",
+                          opacity: isCancelled ? 0.4 : 1,
+                        }}
+                      >
+                        <Printer size={16} />
+                        {printingSaleId === sale.id ? "Печать..." : "Печать"}
+                      </button>
+                    </div>
+
                     {/* ACTION */}
                     <div
                       className="sales-history-action"
@@ -1180,6 +1328,7 @@ export default function SalesHistory({ onBack }) {
 
       {/* MOBILE RESPONSIVE */}
       <style>{mobileStyles}</style>
+      <style>{receiptColumnStyles}</style>
     </div>
   );
 }
